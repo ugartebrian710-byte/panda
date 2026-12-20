@@ -274,7 +274,7 @@ export function AdminDashboard({
           </h1>
           <p className="mt-2 text-sm text-slate-600">
             Sign in with your Mist &amp; Turf admin account (
-            <span className="font-semibold text-[#111111]">ugartebrian710@gmail.com</span>) to
+            <span className="font-semibold text-[#111111]">mistymessi@gmail.com</span>) to
             access live orders, TikTok traffic analytics, and all 10 editions.
           </p>
           <div className="mt-5 flex flex-col gap-2.5">

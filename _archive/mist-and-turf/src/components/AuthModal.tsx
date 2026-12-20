@@ -61,7 +61,9 @@ export function AuthModal({
         id: `preview-${Date.now()}`,
         email: cleanEmail,
         full_name: fullName.trim() || cleanEmail.split('@')[0],
-        role: cleanEmail === 'ugartebrian710@gmail.com' ? 'admin' : 'customer',
+        role: ['ugartebrian710@gmail.com', 'mistymessi@gmail.com'].includes(cleanEmail)
+          ? 'admin'
+          : 'customer',
       };
       onLocalPreviewSignIn(previewProfile);
       setNoticeMsg('Signed in (Local Preview Mode — connect Supabase env vars for live auth).');

@@ -66,7 +66,7 @@ begin
     coalesce(new.email, ''),
     coalesce(new.raw_user_meta_data->>'full_name', ''),
     case
-      when lower(coalesce(new.email, '')) = 'ugartebrian710@gmail.com' then 'admin'
+      when lower(coalesce(new.email, '')) in ('ugartebrian710@gmail.com', 'mistymessi@gmail.com') then 'admin'
       else 'customer'
     end
   )
@@ -452,6 +452,21 @@ begin
 end $$;
 
 -- ----------------------------------------------------------------------------
--- OPTIONAL: Grant admin role to any additional email after they sign up:
--- update public.profiles set role = 'admin' where email = 'your-admin@mistandturf.com';
+-- 9. BACKFILL EXISTING AUTH USERS & SET ADMIN ROLES
 -- ----------------------------------------------------------------------------
+insert into public.profiles (id, email, full_name, role)
+select
+  u.id,
+  coalesce(u.email, ''),
+  coalesce(u.raw_user_meta_data->>'full_name', ''),
+  case
+    when lower(coalesce(u.email, '')) in ('ugartebrian710@gmail.com', 'mistymessi@gmail.com') then 'admin'
+    else 'customer'
+  end
+from auth.users u
+on conflict (id) do update
+  set email = excluded.email,
+      role = case
+        when lower(excluded.email) in ('ugartebrian710@gmail.com', 'mistymessi@gmail.com') then 'admin'
+        else public.profiles.role
+      end;
