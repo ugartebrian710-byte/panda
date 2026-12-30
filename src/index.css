@@ -1,47 +1,58 @@
 @import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "Oswald", "Arial Narrow", system-ui, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 @layer base {
   html {
-    background-color: #0a0b0e;
-    color: #f1f5f9;
+    background-color: #ffffff;
+    color: #111111;
     font-family: var(--font-sans);
+    scroll-behavior: smooth;
   }
 
   body {
-    background-color: #0a0b0e;
-    color: #f1f5f9;
+    background-color: #ffffff;
+    color: #111111;
     overflow-x: hidden;
-  }
-
-  button,
-  a,
-  input,
-  select,
-  textarea {
-    &:focus-visible {
-      outline: 2px solid #22d3ee;
-      outline-offset: 2px;
-    }
   }
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
+@keyframes marquee-scroll {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-marquee {
+  display: flex;
+  width: max-content;
+  animation: marquee-scroll 24s linear infinite;
+}
+
+.animate-marquee:hover {
+  animation-play-state: paused;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+  .animate-marquee {
+    animation: none;
+  }
+  html {
+    scroll-behavior: auto;
   }
 }

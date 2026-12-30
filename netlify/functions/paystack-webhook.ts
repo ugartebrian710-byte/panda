@@ -5,10 +5,9 @@ import {
   getSupabaseAdmin,
   jsonResponse,
   safeTimingEqual,
-  triggerPipelineDispatchHook,
   type NetlifyEvent,
   type NetlifyResponse,
-} from './_lib/supabaseAdmin';
+} from './_lib/server';
 
 export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
   if (event.httpMethod !== 'POST') {
@@ -18,6 +17,7 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
   const paystackSecret = getEnv('PAYSTACK_SECRET_KEY');
   const adminClient = getSupabaseAdmin();
   if (!paystackSecret || !adminClient) {
+    console.error('[Mist&Turf][paystack-webhook] Missing PAYSTACK_SECRET_KEY or Supabase service role key.');
     return jsonResponse(503, { error: 'Webhook handler misconfigured.' });
   }
 
@@ -27,7 +27,7 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
 
   const receivedSig = getHeader(event.headers, 'x-paystack-signature').trim();
   if (!receivedSig) {
-    return jsonResponse(401, { error: 'Missing Paystack signature header.' });
+    return jsonResponse(401, { error: 'Missing x-paystack-signature header.' });
   }
 
   const computedSig = crypto
@@ -36,6 +36,7 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
     .digest('hex');
 
   if (!safeTimingEqual(computedSig, receivedSig)) {
+    console.error('[Mist&Turf][paystack-webhook] Invalid HMAC SHA-512 signature.');
     return jsonResponse(401, { error: 'Invalid Paystack signature.' });
   }
 
@@ -49,6 +50,9 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
       channel?: string;
       status?: string;
       paid_at?: string;
+      metadata?: {
+        tracking_number?: string;
+      };
     };
   };
 
@@ -61,84 +65,133 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
   const eventType = String(payload.event ?? '');
   const data = payload.data ?? {};
   const paymentReference = String(data.reference ?? '').trim();
+  const trackingNumber = String(data.metadata?.tracking_number ?? '').trim().toUpperCase();
 
   if (!eventType || !paymentReference) {
     return jsonResponse(400, { error: 'Missing event type or payment reference.' });
   }
 
-  // Deterministic unique event id guarantees duplicate retries are idempotent
   const providerEventId = `${eventType}:${String(data.id ?? paymentReference)}:${paymentReference}`;
 
-  const { data: rpcResult, error: rpcError } = await adminClient.rpc(
-    'record_verified_paystack_payment',
-    {
-      p_provider_event_id: providerEventId,
-      p_event_type: eventType,
-      p_payment_reference: paymentReference,
-      p_amount_minor: Number(data.amount ?? 0),
-      p_currency: String(data.currency ?? 'USD'),
-      p_channel: String(data.channel ?? 'unknown'),
-      p_payload_summary: {
-        status: data.status ?? null,
-        paid_at: data.paid_at ?? null,
-        channel: data.channel ?? null,
-      },
-    }
-  );
+  // Idempotency check against public.payment_events (gracefully continues if table missing)
+  const { error: eventInsertErr } = await adminClient.from('payment_events').insert({
+    provider: 'paystack',
+    provider_event_id: providerEventId,
+    event_type: eventType,
+    payment_reference: paymentReference,
+    payload_summary: {
+      status: data.status ?? null,
+      channel: data.channel ?? null,
+      currency: data.currency ?? null,
+      amount: data.amount ?? null,
+      paid_at: data.paid_at ?? null,
+      tracking_number: trackingNumber || null,
+    },
+  });
 
-  if (rpcError) {
-    return jsonResponse(500, { error: 'Failed to record webhook event.' });
+  if (eventInsertErr) {
+    if (eventInsertErr.code === '23505') {
+      return jsonResponse(200, { received: true, duplicate: true, outcome: 'duplicate' });
+    }
+    console.warn(
+      '[Mist&Turf][paystack-webhook] Could not log to payment_events (run supabase/paystack_migration.sql):',
+      eventInsertErr.message
+    );
   }
 
-  const resultObj = (rpcResult ?? {}) as {
-    status?: string;
-    transitioned?: boolean;
-    order_id?: string;
-    order_ref?: string;
+  if (eventType !== 'charge.success') {
+    return jsonResponse(200, { received: true, duplicate: false, outcome: 'ignored' });
+  }
+
+  // Locate order by paystack_reference first, then tracking_number metadata
+  let orderQuery = adminClient
+    .from('orders')
+    .select('id, tracking_number, total_amount, payment_status');
+
+  let { data: orderRow, error: findErr } = await orderQuery
+    .eq('paystack_reference', paymentReference)
+    .maybeSingle();
+
+  if ((findErr || !orderRow) && /^MT-[A-Z0-9]{6}$/.test(trackingNumber)) {
+    const fallbackRes = await adminClient
+      .from('orders')
+      .select('id, tracking_number, total_amount, payment_status')
+      .eq('tracking_number', trackingNumber)
+      .maybeSingle();
+    orderRow = fallbackRes.data;
+    findErr = fallbackRes.error;
+  }
+
+  if (findErr || !orderRow) {
+    console.error('[Mist&Turf][paystack-webhook] Order not found for payment:', {
+      paymentReference,
+      trackingNumber,
+      error: findErr?.message ?? null,
+    });
+    return jsonResponse(200, { received: true, outcome: 'order_not_found' });
+  }
+
+  // Verify amount & currency match expected USD total
+  const paidMinor = Number(data.amount ?? 0);
+  const expectedMinor = Math.round(Number(orderRow.total_amount ?? 0) * 100);
+  const paidCurrency = String(data.currency ?? '').toUpperCase();
+
+  if (paidCurrency !== 'USD' || paidMinor < expectedMinor) {
+    console.error('[Mist&Turf][paystack-webhook] Amount/currency mismatch:', {
+      tracking_number: orderRow.tracking_number,
+      paidMinor,
+      expectedMinor,
+      paidCurrency,
+    });
+    return jsonResponse(200, { received: true, outcome: 'amount_mismatch' });
+  }
+
+  if (orderRow.payment_status === 'paid') {
+    return jsonResponse(200, {
+      received: true,
+      duplicate: true,
+      outcome: 'already_paid',
+      tracking_number: orderRow.tracking_number,
+    });
+  }
+
+  const updatePayload: Record<string, unknown> = {
+    payment_status: 'paid',
+    payment_method: `Paystack (${String(data.channel ?? 'card')})`,
+    payment_verified_at: new Date().toISOString(),
   };
 
-  if (resultObj.transitioned && resultObj.order_id && resultObj.order_ref) {
-    const { data: orderRow } = await adminClient
-      .from('orders')
-      .select('id, order_ref, tier_id, target_urls, desired_columns, output_format')
-      .eq('id', resultObj.order_id)
-      .single();
+  let { error: updErr } = await adminClient
+    .from('orders')
+    .update(updatePayload)
+    .eq('id', orderRow.id);
 
-    await adminClient.from('order_audit_logs').insert({
-      order_id: resultObj.order_id,
-      order_ref: resultObj.order_ref,
-      actor_type: 'webhook',
-      from_status: 'pending_payment',
-      to_status: 'paid_queued',
-      note: `Paystack ${eventType} verified (${String(data.channel ?? 'card')}).`,
-    });
-
-    if (orderRow) {
-      const dispatchStatus = await triggerPipelineDispatchHook({
-        order_ref: String(orderRow.order_ref),
-        tier_id: String(orderRow.tier_id),
-        target_urls: Array.isArray(orderRow.target_urls)
-          ? (orderRow.target_urls as string[])
-          : [],
-        desired_columns: String(orderRow.desired_columns),
-        output_format: String(orderRow.output_format),
-      });
-
-      await adminClient.from('scraper_jobs').upsert(
-        {
-          order_id: orderRow.id,
-          order_ref: orderRow.order_ref,
-          job_status: 'queued',
-          dispatch_hook_status: dispatchStatus,
-        },
-        { onConflict: 'order_id' }
-      );
-    }
+  if (updErr && updErr.message?.includes('payment_verified_at')) {
+    updErr = (
+      await adminClient
+        .from('orders')
+        .update({
+          payment_status: 'paid',
+          payment_method: `Paystack (${String(data.channel ?? 'card')})`,
+        })
+        .eq('id', orderRow.id)
+    ).error;
   }
+
+  if (updErr) {
+    console.error('[Mist&Turf][paystack-webhook] Failed to mark order paid:', updErr);
+    return jsonResponse(500, { error: 'Database update failed.' });
+  }
+
+  console.info('[Mist&Turf][paystack-webhook] Order verified & marked paid:', {
+    tracking_number: orderRow.tracking_number,
+    paymentReference,
+  });
 
   return jsonResponse(200, {
     received: true,
-    outcome: resultObj.status ?? 'ok',
-    duplicate: resultObj.status === 'duplicate',
+    duplicate: false,
+    outcome: 'verified',
+    tracking_number: orderRow.tracking_number,
   });
 }

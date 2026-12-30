@@ -1,34 +1,54 @@
 import crypto from 'crypto';
 import {
-  generateOrderRef,
+  generateTrackingNumber,
   getEnv,
   getHeader,
   getSupabaseAdmin,
-  isPublicHttpUrl,
   jsonResponse,
   type NetlifyEvent,
   type NetlifyResponse,
-} from './_lib/supabaseAdmin';
+} from './_lib/server';
 
-const FALLBACK_TIER_PRICES: Record<string, { name: string; priceUsd: number; isCustom: boolean }> = {
-  'starter-snapshot': { name: 'Starter Snapshot', priceUsd: 49, isCustom: false },
-  'growth-pipeline': { name: 'Growth Pipeline', priceUsd: 149, isCustom: false },
-  'custom-volume': { name: 'Custom / High-Volume Job', priceUsd: 299, isCustom: true },
+// Authoritative server-side catalog pricing (never trust browser-sent totals)
+const BUNDLE_CATALOG: Record<string, { title: string; priceUsd: number; quantity: number }> = {
+  'buy-1': { title: 'Buy 1, Get 1 Free Gift', priceUsd: 43.99, quantity: 1 },
+  'buy-2': { title: 'Buy 2, Get 15% Off + Free Gift', priceUsd: 74.78, quantity: 2 },
+  'buy-3': { title: 'Buy 3, Get 25% Off + Free Gift', priceUsd: 98.98, quantity: 3 },
 };
 
-const VALID_FORMATS = new Set(['csv', 'json', 'csv_json', 'parquet']);
+const ADDON_PRICES: Record<string, { name: string; priceUsd: number }> = {
+  'cone-pack-60': { name: '60-Pack Matchday Backflow Cones', priceUsd: 11.99 },
+  'cleaning-brush': { name: 'Precision Resin Care Kit', priceUsd: 7.99 },
+  'gift-sleeve': { name: 'Collector Matte Gift Sleeve', priceUsd: 5.99 },
+};
+
+const EXPRESS_SHIPPING_USD = 9.95;
+
+interface IncomingCartItem {
+  bundleId?: string;
+  editions?: string[];
+  addonIds?: string[];
+  quantity?: number;
+}
 
 export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
   if (event.httpMethod !== 'POST') {
     return jsonResponse(405, { error: 'Method not allowed' });
   }
 
-  const adminClient = getSupabaseAdmin();
   const paystackSecret = getEnv('PAYSTACK_SECRET_KEY');
-  if (!adminClient || !paystackSecret) {
+  const adminClient = getSupabaseAdmin();
+
+  if (!paystackSecret || !adminClient) {
+    const missing: string[] = [];
+    if (!paystackSecret) missing.push('PAYSTACK_SECRET_KEY');
+    if (!getEnv('SUPABASE_URL') && !getEnv('VITE_SUPABASE_URL')) missing.push('SUPABASE_URL');
+    if (!getEnv('SUPABASE_SERVICE_ROLE_KEY')) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+
+    console.error('[Mist&Turf][paystack-init] Missing server env vars:', missing);
     return jsonResponse(503, {
-      error:
-        'Server payment configuration is incomplete. Ensure SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and PAYSTACK_SECRET_KEY are set in Netlify.',
+      error: `Server payment config missing env var(s): ${missing.join(', ')}`,
+      missing_env: missing,
     });
   }
 
@@ -39,57 +59,96 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
     return jsonResponse(400, { error: 'Invalid JSON request body.' });
   }
 
-  const tierId = typeof body.tier_id === 'string' ? body.tier_id.trim() : '';
-  const contactEmail = typeof body.contact_email === 'string' ? body.contact_email.trim().toLowerCase() : '';
-  const desiredColumns = typeof body.desired_columns === 'string' ? body.desired_columns.trim() : '';
-  const outputFormat = typeof body.output_format === 'string' ? body.output_format.trim() : 'csv_json';
-  const customScope = typeof body.custom_scope === 'string' ? body.custom_scope.trim().slice(0, 2000) : null;
-  const currency = 'USD';
-  const rawUrls = Array.isArray(body.target_urls) ? body.target_urls : [];
+  const customerName = String(body.customer_name ?? '').trim();
+  const customerEmail = String(body.customer_email ?? '').trim().toLowerCase();
+  const customerPhone = String(body.customer_phone ?? '').trim();
+  const shippingMethod = body.shipping_method === 'express' ? 'express' : 'standard';
+  const promoRaw = String(body.promo_code ?? '').trim().toUpperCase();
+  const promoCode = promoRaw === 'MIST5' || promoRaw === 'TURF10' ? promoRaw : null;
+  const displayCurrency = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'].includes(
+    String(body.currency ?? 'USD')
+  )
+    ? String(body.currency ?? 'USD')
+    : 'USD';
 
-  const targetUrls = rawUrls
-    .map((u) => (typeof u === 'string' ? u.trim() : ''))
-    .filter(Boolean)
-    .slice(0, 25);
+  const rawAddress = (body.shipping_address ?? {}) as Record<string, unknown>;
+  const shippingAddress = {
+    fullName: customerName,
+    street: String(rawAddress.street ?? '').trim(),
+    apartment: rawAddress.apartment ? String(rawAddress.apartment).trim() : undefined,
+    city: String(rawAddress.city ?? '').trim(),
+    state: String(rawAddress.state ?? '').trim(),
+    postalCode: String(rawAddress.postalCode ?? '').trim(),
+    country: String(rawAddress.country ?? '').trim(),
+  };
 
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) {
-    return jsonResponse(400, { error: 'Please provide a valid contact email address.' });
+  if (customerName.length < 2) {
+    return jsonResponse(400, { error: 'Please provide your full name.' });
   }
-  if (targetUrls.length === 0 || targetUrls.some((u) => !isPublicHttpUrl(u))) {
-    return jsonResponse(400, {
-      error: 'Provide at least one valid public http:// or https:// target URL.',
-    });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
+    return jsonResponse(400, { error: 'Please provide a valid email address.' });
   }
-  if (desiredColumns.length < 2) {
-    return jsonResponse(400, { error: 'Please specify the desired output columns or fields.' });
+  if (customerPhone.length < 5) {
+    return jsonResponse(400, { error: 'Please provide a valid phone number.' });
   }
-  if (!VALID_FORMATS.has(outputFormat)) {
-    return jsonResponse(400, { error: 'Invalid output format selected.' });
-  }
-
-  // Authoritative server-side price lookup from DB (never trust frontend amounts)
-  let tierName = '';
-  let amountUsd = 0;
-
-  const { data: dbTier } = await adminClient
-    .from('pipeline_tiers')
-    .select('id, name, price_usd, is_active')
-    .eq('id', tierId)
-    .single();
-
-  if (dbTier && dbTier.is_active) {
-    tierName = String(dbTier.name);
-    amountUsd = Number(dbTier.price_usd);
-  } else if (FALLBACK_TIER_PRICES[tierId]) {
-    tierName = FALLBACK_TIER_PRICES[tierId].name;
-    amountUsd = FALLBACK_TIER_PRICES[tierId].priceUsd;
-  } else {
-    return jsonResponse(400, { error: 'Selected pricing tier was not found.' });
+  if (shippingAddress.street.length < 3 || shippingAddress.city.length < 2 || !shippingAddress.country) {
+    return jsonResponse(400, { error: 'Please provide a complete shipping address.' });
   }
 
-  const amountChargedMinor = Math.round(amountUsd * 100);
+  const rawItems = Array.isArray(body.items) ? (body.items as IncomingCartItem[]) : [];
+  if (rawItems.length === 0) {
+    return jsonResponse(400, { error: 'Cart is empty.' });
+  }
 
-  // Optional user association if signed in
+  // Authoritative server-side pricing computation
+  let subtotalUsd = 0;
+  const bundleTitles: string[] = [];
+  const selectedEditions: string[] = [];
+  const selectedAddonNames: string[] = [];
+  let primaryBundleId = 'buy-1';
+
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const item = rawItems[i];
+    const bundleId = String(item.bundleId ?? '');
+    const bundle = BUNDLE_CATALOG[bundleId];
+    if (!bundle) {
+      return jsonResponse(400, { error: `Unknown bundle ID: ${bundleId}` });
+    }
+    const qty = Math.max(1, Math.min(20, Math.floor(Number(item.quantity ?? 1))));
+    if (i === 0) primaryBundleId = bundleId;
+
+    let itemAddonsUsd = 0;
+    const addonIds = Array.isArray(item.addonIds) ? item.addonIds : [];
+    for (const rawAddonId of addonIds) {
+      const addon = ADDON_PRICES[String(rawAddonId)];
+      if (addon) {
+        itemAddonsUsd += addon.priceUsd;
+        selectedAddonNames.push(addon.name);
+      }
+    }
+
+    const editions = Array.isArray(item.editions)
+      ? item.editions.map((e) => String(e).trim()).filter(Boolean)
+      : [];
+    for (let q = 0; q < qty; q += 1) {
+      selectedEditions.push(...editions);
+    }
+
+    bundleTitles.push(`${qty}x ${bundle.title}`);
+    subtotalUsd += (bundle.priceUsd + itemAddonsUsd) * qty;
+  }
+
+  const discountUsd =
+    promoCode === 'TURF10'
+      ? subtotalUsd * 0.1
+      : promoCode === 'MIST5'
+        ? subtotalUsd * 0.05
+        : 0;
+  const shippingUsd = shippingMethod === 'express' ? EXPRESS_SHIPPING_USD : 0;
+  const totalUsd = Number(Math.max(0.5, subtotalUsd - discountUsd + shippingUsd).toFixed(2));
+  const amountMinorUsd = Math.round(totalUsd * 100);
+
+  // Associate signed-in user if Bearer token provided
   let userId: string | null = null;
   const authHeader = getHeader(event.headers, 'authorization');
   if (authHeader.startsWith('Bearer ')) {
@@ -100,100 +159,126 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
     }
   }
 
-  const orderRef = generateOrderRef();
-  const paymentReference = `PSK-${orderRef}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const trackingNumber = generateTrackingNumber();
+  const paymentReference = `PSK-${trackingNumber}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
-  const { data: insertedOrder, error: orderErr } = await adminClient
-    .from('orders')
-    .insert({
-      order_ref: orderRef,
-      user_id: userId,
-      tier_id: tierId,
-      tier_name: tierName,
-      contact_email: contactEmail,
-      target_urls: targetUrls,
-      desired_columns: desiredColumns,
-      output_format: outputFormat,
-      custom_scope: customScope,
-      amount_usd: amountUsd,
-      currency_charged: currency,
-      amount_charged_minor: amountChargedMinor,
+  const orderRowPayload: Record<string, unknown> = {
+    tracking_number: trackingNumber,
+    user_id: userId,
+    customer_name: customerName,
+    customer_email: customerEmail,
+    customer_phone: customerPhone,
+    shipping_address: shippingAddress,
+    bundle_id: primaryBundleId,
+    bundle_title: bundleTitles.join(' + '),
+    selected_editions: selectedEditions,
+    addons: selectedAddonNames,
+    shipping_method: shippingMethod,
+    promo_code: promoCode,
+    currency: displayCurrency,
+    subtotal: Number(subtotalUsd.toFixed(2)),
+    discount_amount: Number(discountUsd.toFixed(2)),
+    shipping_cost: Number(shippingUsd.toFixed(2)),
+    total_amount: totalUsd,
+    payment_method: 'Paystack Card',
+    payment_status: 'pending_gateway',
+    status: 'Order Confirmed',
+    traffic_source: String(body.traffic_source ?? 'direct').slice(0, 64),
+    utm_medium: body.utm_medium ? String(body.utm_medium).slice(0, 120) : null,
+    utm_campaign: body.utm_campaign ? String(body.utm_campaign).slice(0, 120) : null,
+    utm_content: body.utm_content ? String(body.utm_content).slice(0, 120) : null,
+    ttclid: body.ttclid ? String(body.ttclid).slice(0, 120) : null,
+    referrer: body.referrer ? String(body.referrer).slice(0, 300) : null,
+  };
+
+  // Try inserting with paystack_reference column first; fall back cleanly if migration not yet run
+  let insertErr = (
+    await adminClient.from('orders').insert({
+      ...orderRowPayload,
       paystack_reference: paymentReference,
-      status: 'pending_payment',
     })
-    .select('id, order_ref')
-    .single();
+  ).error;
 
-  if (orderErr || !insertedOrder) {
-    return jsonResponse(500, { error: 'Failed to create pipeline order record.' });
+  if (insertErr && insertErr.message?.includes('paystack_reference')) {
+    console.warn(
+      '[Mist&Turf][paystack-init] paystack_reference column missing — run supabase/paystack_migration.sql. Retrying without it.'
+    );
+    insertErr = (await adminClient.from('orders').insert(orderRowPayload)).error;
   }
 
-  await adminClient.from('payments').insert({
-    order_id: insertedOrder.id,
-    order_ref: orderRef,
-    provider: 'paystack',
-    payment_reference: paymentReference,
-    amount_minor: amountChargedMinor,
-    currency,
-    status: 'initialized',
-  });
-
-  await adminClient.from('order_audit_logs').insert({
-    order_id: insertedOrder.id,
-    order_ref: orderRef,
-    actor_id: userId,
-    actor_type: 'system',
-    from_status: null,
-    to_status: 'pending_payment',
-    note: `Order initialized via Paystack (${currency}).`,
-  });
+  if (insertErr) {
+    console.error('[Mist&Turf][paystack-init] Failed to insert order:', insertErr);
+    return jsonResponse(500, {
+      error: `Database error creating order: ${insertErr.message}`,
+      code: insertErr.code ?? null,
+    });
+  }
 
   const configuredOrigin = getEnv('APP_URL');
-  const hostHeader = getHeader(event.headers, 'x-forwarded-host') || getHeader(event.headers, 'host');
+  const hostHeader =
+    getHeader(event.headers, 'x-forwarded-host') || getHeader(event.headers, 'host');
   const proto = getHeader(event.headers, 'x-forwarded-proto') || 'https';
-  const baseUrl = configuredOrigin || (hostHeader ? `${proto}://${hostHeader}` : 'https://localhost');
-  const callbackUrl = `${baseUrl.replace(/\/$/, '')}/track?ref=${encodeURIComponent(orderRef)}&payment=returned`;
+  const baseUrl =
+    configuredOrigin || (hostHeader ? `${proto}://${hostHeader}` : 'https://mistandtuff.fit');
+  const callbackUrl = `${baseUrl.replace(/\/$/, '')}/?ref=${encodeURIComponent(trackingNumber)}&payment=returned#track-order`;
 
-  const paystackRes = await fetch('https://api.paystack.co/transaction/initialize', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${paystackSecret}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      email: contactEmail,
-      amount: amountChargedMinor,
-      currency,
-      reference: paymentReference,
-      callback_url: callbackUrl,
-      channels: ['card'],
-      metadata: {
-        order_ref: orderRef,
-        tier_id: tierId,
-        output_format: outputFormat,
+  let paystackRes: Response;
+  try {
+    paystackRes = await fetch('https://api.paystack.co/transaction/initialize', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${paystackSecret}`,
+        'Content-Type': 'application/json',
       },
-    }),
-  });
+      body: JSON.stringify({
+        email: customerEmail,
+        amount: amountMinorUsd,
+        currency: 'USD',
+        reference: paymentReference,
+        callback_url: callbackUrl,
+        channels: ['card'],
+        metadata: {
+          tracking_number: trackingNumber,
+          bundle_title: bundleTitles.join(' + '),
+          customer_name: customerName,
+          total_usd: totalUsd,
+        },
+      }),
+    });
+  } catch (err) {
+    console.error('[Mist&Turf][paystack-init] Network error calling Paystack:', err);
+    return jsonResponse(502, {
+      error: 'Could not reach Paystack API. Please try again.',
+      tracking_number: trackingNumber,
+    });
+  }
 
   const paystackJson = (await paystackRes.json()) as {
     status?: boolean;
     message?: string;
-    data?: { authorization_url?: string; access_code?: string; reference?: string };
+    data?: { authorization_url?: string; reference?: string };
   };
 
   if (!paystackRes.ok || !paystackJson.status || !paystackJson.data?.authorization_url) {
+    console.error('[Mist&Turf][paystack-init] Paystack rejected initialize:', {
+      status: paystackRes.status,
+      message: paystackJson.message,
+    });
     return jsonResponse(502, {
-      error: paystackJson.message || 'Paystack could not initialize checkout for this currency.',
-      order_ref: orderRef,
+      error:
+        paystackJson.message ||
+        'Paystack rejected transaction initialization. Confirm USD card payments are enabled on your Paystack account.',
+      tracking_number: trackingNumber,
+      paystack_status: paystackRes.status,
     });
   }
 
   return jsonResponse(200, {
     authorization_url: paystackJson.data.authorization_url,
-    order_ref: orderRef,
+    tracking_number: trackingNumber,
     payment_reference: paymentReference,
-    amount_usd: amountUsd,
-    currency_charged: currency,
-    amount_charged_minor: amountChargedMinor,
+    total_usd: totalUsd,
+    currency: 'USD',
+    callback_url: callbackUrl,
   });
 }

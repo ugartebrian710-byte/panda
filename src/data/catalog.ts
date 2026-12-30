@@ -1,161 +1,498 @@
-import type { OrderStatus, OutputFormat, PipelineTier } from '../types/pipeline';
+import type {
+  AddOnItem,
+  BundleTier,
+  CountryConfig,
+  CurrencyCode,
+  Edition,
+  LanguageCode,
+  ReviewItem,
+} from '../types/store';
 
-export const DEFAULT_TIERS: PipelineTier[] = [
-  {
-    id: 'starter-snapshot',
-    name: 'Starter Snapshot',
-    summary: 'Single directory or product catalog extraction with clean schema formatting.',
-    price_usd: 49,
-    max_rows: 2500,
-    turnaround_label: '24h target delivery',
-    features: [
-      '1 target directory or catalog source',
-      'Up to 2,500 cleaned rows',
-      'Delivered as CSV + JSON',
-      'Basic null trimming and type normalization',
-      '24h target delivery',
-    ],
-    is_custom: false,
-    is_active: true,
-    sort_order: 1,
-  },
-  {
-    id: 'growth-pipeline',
-    name: 'Growth Pipeline',
-    summary: 'Multi-page paginated extraction with deduplication and typed schema normalization.',
-    price_usd: 149,
-    max_rows: 25000,
-    turnaround_label: '48h target delivery',
-    features: [
-      'Multi-page and pagination traversal',
-      'Deduplication and schema normalization',
-      'CSV, JSON, or Parquet output',
-      'SHA-256 checksum on deliverables',
-      '48h target delivery + 1 re-run included',
-    ],
-    is_custom: false,
-    is_active: true,
-    sort_order: 2,
-  },
-  {
-    id: 'custom-volume',
-    name: 'Custom / High-Volume Job',
-    summary: 'Scoped extraction with custom selectors, session handling notes, and scheduled hooks.',
-    price_usd: 299,
-    max_rows: null,
-    turnaround_label: 'Scoped after intake review',
-    features: [
-      'Custom CSS / XPath / API endpoint mapping',
-      'Anti-bot and session handling assessment',
-      'Scheduled or webhook-ready delivery',
-      'Dedicated intake review before processing',
-      'Custom row limits and format specs',
-    ],
-    is_custom: true,
-    is_active: true,
-    sort_order: 3,
-  },
-];
+export const EXPRESS_SHIPPING_USD = 9.95;
 
-export const ORDER_STATUS_META: Record<
-  OrderStatus,
-  { label: string; description: string; colorClass: string }
+export const CURRENCIES: Record<
+  CurrencyCode,
+  { symbol: string; rate: number; label: string; decimals: number }
 > = {
-  pending_payment: {
-    label: 'pending_payment',
-    description: 'Order initialized. Waiting for server-verified Paystack webhook.',
-    colorClass: 'text-amber-300 border-amber-500/35 bg-amber-500/10',
-  },
-  paid_queued: {
-    label: 'paid_queued',
-    description: 'Payment verified by webhook. Queued for extraction dispatch.',
-    colorClass: 'text-cyan-300 border-cyan-500/35 bg-cyan-500/10',
-  },
-  in_progress: {
-    label: 'in_progress',
-    description: 'Extraction and normalization pipeline is actively running.',
-    colorClass: 'text-sky-300 border-sky-500/35 bg-sky-500/10',
-  },
-  delivered: {
-    label: 'delivered',
-    description: 'Dataset cleaned, checksummed, and ready for download below.',
-    colorClass: 'text-emerald-300 border-emerald-500/35 bg-emerald-500/10',
-  },
-  needs_review: {
-    label: 'needs_review',
-    description: 'Target structure or scope flagged for manual engineering review.',
-    colorClass: 'text-orange-300 border-orange-500/35 bg-orange-500/10',
-  },
-  refunded: {
-    label: 'refunded',
-    description: 'Order refunded and closed.',
-    colorClass: 'text-slate-300 border-slate-500/35 bg-slate-500/10',
-  },
+  USD: { symbol: '$', rate: 1, label: '$ USD', decimals: 2 },
+  EUR: { symbol: '€', rate: 0.92, label: '€ EUR', decimals: 2 },
+  GBP: { symbol: '£', rate: 0.79, label: '£ GBP', decimals: 2 },
+  CAD: { symbol: 'CA$', rate: 1.38, label: 'CA$ CAD', decimals: 2 },
+  AUD: { symbol: 'A$', rate: 1.52, label: 'A$ AUD', decimals: 2 },
+  JPY: { symbol: '¥', rate: 154, label: '¥ JPY', decimals: 0 },
 };
 
-export const FORMAT_LABELS: Record<OutputFormat, string> = {
-  csv: 'CSV',
-  json: 'JSON',
-  csv_json: 'CSV + JSON',
-  parquet: 'Parquet',
-};
-
-export const SAMPLE_MOCK_JSON = `[
-  {
-    "record_id": "row_0001",
-    "source_url": "https://example-directory.test/listings/104",
-    "name": "Example Supplier Ltd",
-    "category": "Industrial Packaging",
-    "city": "Chicago",
-    "country_code": "US",
-    "price_usd": 14.50,
-    "in_stock": true,
-    "extracted_at": "2026-12-20T08:12:00Z"
-  },
-  {
-    "record_id": "row_0002",
-    "source_url": "https://example-directory.test/listings/105",
-    "name": "Northside Logistics Co",
-    "category": "Freight Services",
-    "city": "Berlin",
-    "country_code": "DE",
-    "price_usd": null,
-    "in_stock": true,
-    "extracted_at": "2026-12-20T08:12:01Z"
-  }
-]`;
-
-export const SAMPLE_MOCK_CSV = `record_id,source_url,name,category,city,country_code,price_usd,in_stock,extracted_at
-row_0001,https://example-directory.test/listings/104,Example Supplier Ltd,Industrial Packaging,Chicago,US,14.50,true,2026-12-20T08:12:00Z
-row_0002,https://example-directory.test/listings/105,Northside Logistics Co,Freight Services,Berlin,DE,,true,2026-12-20T08:12:01Z`;
-
-export const INTAKE_RULES = [
-  {
-    title: '01. Public or Authorized Sources',
-    body: 'We extract publicly accessible catalogs, directories, and APIs, or sources where you hold explicit written permission. We do not bypass private authentication walls or personal-data restrictions.',
-  },
-  {
-    title: '02. Explicit Column Schema',
-    body: 'List exact field names (for example: product_name, price, sku, seller_url, updated_at). Clear schemas reduce normalization ambiguity and prevent re-run delays.',
-  },
-  {
-    title: '03. Server-Verified Fulfillment',
-    body: 'Every job moves to paid_queued only after our backend verifies Paystack HMAC SHA-512 webhooks. Duplicate retries are ignored automatically.',
-  },
-];
-
-export function formatUsd(amount: number): string {
-  return `$${Number(amount).toLocaleString('en-US', {
-    minimumFractionDigits: amount % 1 === 0 ? 0 : 2,
-    maximumFractionDigits: 2,
+export function formatCurrency(amountUsd: number, currency: CurrencyCode): string {
+  const cfg = CURRENCIES[currency] ?? CURRENCIES.USD;
+  const converted = amountUsd * cfg.rate;
+  return `${cfg.symbol}${converted.toLocaleString('en-US', {
+    minimumFractionDigits: cfg.decimals,
+    maximumFractionDigits: cfg.decimals,
   })}`;
 }
 
-export function isSafeHttpUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
+export const EDITION_IMAGES: Record<string, string> = {
+  '10-maestro': '/assets/editions/10-maestro/maestro-front.jpg',
+  '7-legend': '/assets/editions/7-legend/legend-mist.jpg',
+};
+
+export const HERO_SLIDES: Array<{ id: number; label: string; imageUrl?: string; alt?: string }> = [
+  {
+    id: 0,
+    label: '#10 Maestro — Full View',
+    imageUrl: '/assets/editions/10-maestro/maestro-front.jpg',
+    alt: 'The #10 Maestro (Messi) resin incense burner front view with mist flowing onto turf base',
+  },
+  {
+    id: 1,
+    label: '#10 Maestro — Mist Cascade',
+    imageUrl: '/assets/editions/10-maestro/maestro-mist.jpg',
+    alt: 'The #10 Maestro (Messi) close-up with dense backflow mist pouring over the kit and trophy',
+  },
+  {
+    id: 2,
+    label: '#7 Legend — Mist Cascade',
+    imageUrl: '/assets/editions/7-legend/legend-mist.jpg',
+    alt: 'The #7 Legend (Ronaldo) resin incense burner with dense backflow mist over the turf base',
+  },
+  {
+    id: 3,
+    label: '#10 Maestro — Paint Detail',
+    imageUrl: '/assets/editions/10-maestro/maestro-detail.jpg',
+    alt: 'The #10 Maestro (Messi) hand-painted resin kit, boots, and trophy detail',
+  },
+  {
+    id: 4,
+    label: '#10 Maestro — Room Setup',
+    imageUrl: '/assets/editions/10-maestro/maestro-room.jpg',
+    alt: 'The #10 Maestro (Messi) placed on a bedside table',
+  },
+];
+
+export const EDITIONS: Edition[] = [
+  {
+    id: 'grand-stadium',
+    number: 1,
+    sku: 'MT-ED-01',
+    name: 'The Grand Stadium',
+    subtitle: 'Tiered arena bowl & floodlit turf',
+    stock_quantity: 65,
+    units_sold: 0,
+    revenue_usd: 0,
+    is_active: true,
+  },
+  {
+    id: '10-maestro',
+    number: 2,
+    sku: 'MT-ED-02',
+    name: 'The #10 Maestro (Messi)',
+    subtitle: 'Iconic #10 tribute & sculpted pitch',
+    stock_quantity: 48,
+    units_sold: 0,
+    revenue_usd: 0,
+    is_active: true,
+    imageUrl: '/assets/editions/10-maestro/maestro-front.jpg',
+    gallery: [
+      '/assets/editions/10-maestro/maestro-front.jpg',
+      '/assets/editions/10-maestro/maestro-mist.jpg',
+      '/assets/editions/10-maestro/maestro-detail.jpg',
+      '/assets/editions/10-maestro/maestro-room.jpg',
+    ],
+  },
+  {
+    id: '7-legend',
+    number: 3,
+    sku: 'MT-ED-03',
+    name: 'The #7 Legend (Ronaldo)',
+    subtitle: 'Signature #7 celebration & mist base',
+    stock_quantity: 52,
+    units_sold: 0,
+    revenue_usd: 0,
+    is_active: true,
+    imageUrl: '/assets/editions/7-legend/legend-mist.jpg',
+    gallery: ['/assets/editions/7-legend/legend-mist.jpg'],
+  },
+  {
+    id: 'world-crown',
+    number: 4,
+    sku: 'MT-ED-04',
+    name: 'The World Crown (World Cup)',
+    subtitle: 'Golden cup crest & cascading mist',
+    stock_quantity: 40,
+    units_sold: 0,
+    revenue_usd: 0,
+    is_active: true,
+  },
+  {
+    id: 'golden-boot',
+    number: 5,
+    sku: 'MT-ED-05',
+    name: 'The Golden Boot',
+    subtitle: 'Sculpted metallic cleat on lush pitch',
+    stock_quantity: 55,
+    units_sold: 0,
+    revenue_usd: 0,
+    is_active: true,
+  },
+  {
+    id: 'champions-crest',
+    number: 6,
+    sku: 'MT-ED-06',
+    name: 'The Champions Crest',
+    subtitle: 'Classic silver trophy centerpiece',
+    stock_quantity: 44,
+    units_sold: 0,
+    revenue_usd: 0,
+    is_active: true,
+  },
+  {
+    id: 'golden-glove',
+    number: 7,
+    sku: 'MT-ED-07',
+    name: 'The Golden Glove',
+    subtitle: 'Keeper tribute & textured grass plinth',
+    stock_quantity: 60,
+    units_sold: 0,
+    revenue_usd: 0,
+    is_active: true,
+  },
+  {
+    id: 'heritage-matchball',
+    number: 8,
+    sku: 'MT-ED-08',
+    name: 'The Heritage Matchball',
+    subtitle: 'Vintage panel sphere & smoke channel',
+    stock_quantity: 58,
+    units_sold: 0,
+    revenue_usd: 0,
+    is_active: true,
+  },
+  {
+    id: 'overhead-volley',
+    number: 9,
+    sku: 'MT-ED-09',
+    name: 'The Overhead Volley',
+    subtitle: 'Acrobatic strike frozen in resin',
+    stock_quantity: 46,
+    units_sold: 0,
+    revenue_usd: 0,
+    is_active: true,
+  },
+  {
+    id: 'floodlight-arena',
+    number: 10,
+    sku: 'MT-ED-10',
+    name: 'The Floodlight Arena',
+    subtitle: 'Night-match gantry & corner arc',
+    stock_quantity: 50,
+    units_sold: 0,
+    revenue_usd: 0,
+    is_active: true,
+  },
+];
+
+export const BUNDLE_TIERS: BundleTier[] = [
+  {
+    id: 'buy-1',
+    quantity: 1,
+    title: 'Buy 1, Get 1 Free Gift',
+    subtitle: '1 Burner + 20 Free Matchday Cones',
+    priceUsd: 43.99,
+    compareAtUsd: 61.99,
+    savingsUsd: 18.0,
+    discountPill: 'SAVE $18',
+  },
+  {
+    id: 'buy-2',
+    quantity: 2,
+    title: 'Buy 2, Get 15% Off + Free Gift',
+    subtitle: 'Pick any 2 Editions + 40 Free Cones',
+    priceUsd: 74.78,
+    compareAtUsd: 123.98,
+    savingsUsd: 49.2,
+    badgeText: 'MOST POPULAR',
+    discountPill: 'SAVE 40%',
+  },
+  {
+    id: 'buy-3',
+    quantity: 3,
+    title: 'Buy 3, Get 25% Off + Free Gift',
+    subtitle: 'Pick any 3 Editions + 60 Free Cones & Tray',
+    priceUsd: 98.98,
+    compareAtUsd: 185.97,
+    savingsUsd: 86.99,
+    badgeText: 'BEST VALUE',
+    discountPill: 'SAVE 46%',
+  },
+];
+
+export const ADDONS: AddOnItem[] = [
+  {
+    id: 'cone-pack-60',
+    name: '60-Pack Matchday Backflow Cones',
+    description: 'Fresh grass, cedarwood & sandalwood blend',
+    priceUsd: 11.99,
+  },
+  {
+    id: 'cleaning-brush',
+    name: 'Precision Resin Care Kit',
+    description: 'Soft brass brush & microfiber pitch cloth',
+    priceUsd: 7.99,
+  },
+  {
+    id: 'gift-sleeve',
+    name: 'Collector Matte Gift Sleeve',
+    description: 'Embossed gold-foil sleeve for gifting',
+    priceUsd: 5.99,
+  },
+];
+
+export const INLINE_SNIPPETS = [
+  {
+    id: 'sn-1',
+    name: 'Daniel M.',
+    location: 'London, UK',
+    edition: 'The #10 Maestro (Messi)',
+    quote: '"Got the #10 Maestro for my desk. The hand-painted kit stripes and boots look sharp up close."',
+  },
+  {
+    id: 'sn-2',
+    name: 'Carlos R.',
+    location: 'Madrid, ES',
+    edition: 'The Grand Stadium',
+    quote: '"Watching the mist drift straight down the tiered bowl during Champions League nights is unreal."',
+  },
+  {
+    id: 'sn-3',
+    name: 'Devon T.',
+    location: 'Toronto, CA',
+    edition: 'The World Crown (World Cup)',
+    quote: '"Solid heavy resin, zero cheap plastic feel. Arrived well cushioned inside the gift box."',
+  },
+  {
+    id: 'sn-4',
+    name: 'Hana K.',
+    location: 'Berlin, DE',
+    edition: 'The #7 Legend (Ronaldo)',
+    quote: '"Bought the 2-pack for my brother and my partner. Both picked their favorite editions."',
+  },
+];
+
+export const INITIAL_REVIEWS: ReviewItem[] = [
+  {
+    id: 'rev-1',
+    author_name: 'Marcus J.',
+    location: 'Manchester, UK',
+    edition_name: 'The Grand Stadium',
+    rating: 5,
+    title: 'Centerpiece of my matchday setup',
+    body: 'The backflow mist cascades cleanly across the green turf lines once the room is still. Heavy resin build and crisp hand-painted detail.',
+    verified_purchase: true,
+    created_at: '2026-12-10T18:20:00Z',
+  },
+  {
+    id: 'rev-2',
+    author_name: 'Sofia L.',
+    location: 'Austin, US',
+    edition_name: 'The #10 Maestro (Messi)',
+    rating: 5,
+    title: 'Best football gift I have given',
+    body: 'Ordered the #10 Maestro edition with the gift sleeve. Packaging was protective and the paint finish exceeded expectations.',
+    verified_purchase: true,
+    created_at: '2026-12-09T14:05:00Z',
+  },
+  {
+    id: 'rev-3',
+    author_name: 'Rafael D.',
+    location: 'Lisbon, PT',
+    edition_name: 'The #7 Legend (Ronaldo)',
+    rating: 5,
+    title: 'Crisp sculpture and smooth mist flow',
+    body: 'Super easy to light the cone and wipe clean afterward. The celebration pose looks awesome on a bookshelf.',
+    verified_purchase: true,
+    created_at: '2026-12-08T11:30:00Z',
+  },
+  {
+    id: 'rev-4',
+    author_name: 'Amina B.',
+    location: 'Paris, FR',
+    edition_name: 'The World Crown (World Cup)',
+    rating: 5,
+    title: 'Looks like a collector trophy',
+    body: 'Gold finish catches the desk lamp beautifully while the smoke rolls down the base. Got the free cone gift too.',
+    verified_purchase: true,
+    created_at: '2026-12-07T09:15:00Z',
+  },
+  {
+    id: 'rev-5',
+    author_name: 'Liam O.',
+    location: 'Dublin, IE',
+    edition_name: 'The Golden Boot',
+    rating: 5,
+    title: 'Great weight and detail',
+    body: 'Way heavier than I expected. The studs, laces, and pitch grass ridges are neatly painted.',
+    verified_purchase: true,
+    created_at: '2026-12-06T20:40:00Z',
+  },
+  {
+    id: 'rev-6',
+    author_name: 'Noah W.',
+    location: 'Melbourne, AU',
+    edition_name: 'The Champions Crest',
+    rating: 4,
+    title: 'Awesome display piece',
+    body: 'Just keep it out of direct AC drafts so the waterfall mist pools properly. Very happy with the bundle deal.',
+    verified_purchase: true,
+    created_at: '2026-12-05T07:50:00Z',
+  },
+  {
+    id: 'rev-7',
+    author_name: 'Yuki T.',
+    location: 'Tokyo, JP',
+    edition_name: 'The Heritage Matchball',
+    rating: 5,
+    title: 'Classic minimal look',
+    body: 'Fits cleanly next to my turntable. Subtle sandalwood cones from the starter pack smell relaxing.',
+    verified_purchase: true,
+    created_at: '2026-12-04T16:10:00Z',
+  },
+  {
+    id: 'rev-8',
+    author_name: 'Mateo V.',
+    location: 'Miami, US',
+    edition_name: 'The Floodlight Arena',
+    rating: 5,
+    title: 'Ordered 3 editions for my office',
+    body: 'Every coworker asks where I picked these up. Fast tracked shipping and zero damage in transit.',
+    verified_purchase: true,
+    created_at: '2026-12-03T12:00:00Z',
+  },
+];
+
+export const FAQ_ITEMS = [
+  {
+    q: 'How does a backflow incense burner work?',
+    a: 'Place a hollow backflow cone over the top hole and light the tip until it glows. Because the cooled smoke is denser than air, it pours downward smoothly across the hand-painted turf channels.',
+  },
+  {
+    q: 'Are all 10 editions hand-painted resin?',
+    a: 'Yes. Every Mist & Turf edition is cast in heavyweight heat-safe resin and individually finished with crisp pitch markings, kits, boots, and trophy accents.',
+  },
+  {
+    q: 'Does every bundle include free cones?',
+    a: 'Yes. Every order arrives gift-boxed with a complimentary starter pack of scented backflow incense cones so you can enjoy it right out of the box.',
+  },
+  {
+    q: 'How fast is worldwide shipping?',
+    a: 'Orders dispatch within 24–72 business hours with tracked global delivery (typically 7–12 business days). Express shipping is available at checkout.',
+  },
+  {
+    q: 'What if my burner arrives damaged?',
+    a: 'Every piece ships in molded foam protection. If anything breaks in transit, email a photo with your MT-XXXXXX order number for a free replacement.',
+  },
+  {
+    q: 'How do I contact support?',
+    a: 'Use the Contact Us form below or email support@mistandturf.com with your MT-XXXXXX order number. Our team replies within 24–72 hours on business days.',
+  },
+];
+
+export const COUNTRIES: CountryConfig[] = [
+  { code: 'US', name: 'United States', dialCode: '+1', stateLabel: 'State', postalLabel: 'ZIP Code' },
+  { code: 'GB', name: 'United Kingdom', dialCode: '+44', stateLabel: 'County', postalLabel: 'Postcode' },
+  { code: 'CA', name: 'Canada', dialCode: '+1', stateLabel: 'Province', postalLabel: 'Postal Code' },
+  { code: 'AU', name: 'Australia', dialCode: '+61', stateLabel: 'State / Territory', postalLabel: 'Postcode' },
+  { code: 'DE', name: 'Germany', dialCode: '+49', stateLabel: 'State', postalLabel: 'Postal Code' },
+  { code: 'FR', name: 'France', dialCode: '+33', stateLabel: 'Region', postalLabel: 'Postal Code' },
+  { code: 'ES', name: 'Spain', dialCode: '+34', stateLabel: 'Province', postalLabel: 'Postal Code' },
+  { code: 'IT', name: 'Italy', dialCode: '+39', stateLabel: 'Province', postalLabel: 'CAP' },
+  { code: 'NL', name: 'Netherlands', dialCode: '+31', stateLabel: 'Province', postalLabel: 'Postal Code' },
+  { code: 'PT', name: 'Portugal', dialCode: '+351', stateLabel: 'District', postalLabel: 'Postal Code' },
+  { code: 'IE', name: 'Ireland', dialCode: '+353', stateLabel: 'County', postalLabel: 'Eircode' },
+  { code: 'JP', name: 'Japan', dialCode: '+81', stateLabel: 'Prefecture', postalLabel: 'Postal Code' },
+  { code: 'SG', name: 'Singapore', dialCode: '+65', stateLabel: 'District', postalLabel: 'Postal Code' },
+  { code: 'AE', name: 'United Arab Emirates', dialCode: '+971', stateLabel: 'Emirate', postalLabel: 'PO Box' },
+  { code: 'BR', name: 'Brazil', dialCode: '+55', stateLabel: 'State', postalLabel: 'CEP' },
+  { code: 'MX', name: 'Mexico', dialCode: '+52', stateLabel: 'State', postalLabel: 'Postal Code' },
+  { code: 'KE', name: 'Kenya', dialCode: '+254', stateLabel: 'County', postalLabel: 'Postal Code' },
+  { code: 'ZA', name: 'South Africa', dialCode: '+27', stateLabel: 'Province', postalLabel: 'Postal Code' },
+];
+
+const EN_COPY = {
+  saleHeadline: 'MATCHDAY DROP SALE',
+  hurryEnds: 'HURRY UP, SALE ENDS IN:',
+  saveUpTo: 'LIMITED TIME: SAVE UP TO 46%',
+  heroTag: 'HOT PRODUCT | LIMITED PRODUCTION',
+  heroTitle: 'MIST & TURF — FOOTBALL INCENSE & MIST BURNERS',
+  bundleDivider: 'BUNDLE & SAVE',
+  chooseEdition: 'Choose Your Edition',
+  addToCart: 'Add to cart',
+  checkoutBtn: 'Proceed to checkout',
+  howItWorks: 'HOW IT WORKS',
+  faqTitle: 'FREQUENTLY ASKED QUESTIONS',
+  trackTitle: 'TRACK YOUR ORDER',
+  trackBtn: 'Track order',
+  contactTitle: 'CONTACT US',
+  sendMessage: 'Send message',
+  reviewsTitle: 'CUSTOMER REVIEWS',
+  writeReview: 'Write a review',
+};
+
+export const TRANSLATIONS: Record<LanguageCode, typeof EN_COPY> = {
+  EN: EN_COPY,
+  ES: {
+    ...EN_COPY,
+    saleHeadline: 'OFERTA DE PARTIDO',
+    hurryEnds: 'DATE PRISA, TERMINA EN:',
+    saveUpTo: 'TIEMPO LIMITADO: AHORRA HASTA 46%',
+    bundleDivider: 'PACK Y AHORRO',
+    chooseEdition: 'Elige tu Edición',
+    addToCart: 'Añadir al carrito',
+    checkoutBtn: 'Finalizar compra',
+    contactTitle: 'CONTÁCTANOS',
+    sendMessage: 'Enviar mensaje',
+    reviewsTitle: 'RESEÑAS DE CLIENTES',
+    writeReview: 'Escribir reseña',
+  },
+  FR: {
+    ...EN_COPY,
+    saleHeadline: 'VENTE JOUR DE MATCH',
+    hurryEnds: 'VITE, FIN DANS :',
+    saveUpTo: 'OFFRE LIMITÉE : -46% MAX',
+    bundleDivider: 'PACK & ÉCONOMIES',
+    chooseEdition: 'Choisissez votre Édition',
+    addToCart: 'Ajouter au panier',
+    checkoutBtn: 'Passer à la caisse',
+    contactTitle: 'NOUS CONTACTER',
+    sendMessage: 'Envoyer',
+    reviewsTitle: 'AVIS CLIENTS',
+    writeReview: 'Écrire un avis',
+  },
+  DE: {
+    ...EN_COPY,
+    saleHeadline: 'SPIELTAG-SALE',
+    hurryEnds: 'BEEILUNG, ENDET IN:',
+    saveUpTo: 'NUR KURZE ZEIT: BIS ZU 46% SPAREN',
+    bundleDivider: 'BUNDLE & SPAREN',
+    chooseEdition: 'Edition wählen',
+    addToCart: 'In den Warenkorb',
+    checkoutBtn: 'Zur Kasse',
+    contactTitle: 'KONTAKT',
+    sendMessage: 'Nachricht senden',
+    reviewsTitle: 'KUNDENBEWERTUNGEN',
+    writeReview: 'Bewertung schreiben',
+  },
+  PT: {
+    ...EN_COPY,
+    saleHeadline: 'OFERTA DE JOGO',
+    hurryEnds: 'CORRA, TERMINA EM:',
+    saveUpTo: 'TEMPO LIMITADO: ATÉ 46% OFF',
+    bundleDivider: 'PACOTE E ECONOMIA',
+    chooseEdition: 'Escolha sua Edição',
+    addToCart: 'Adicionar ao carrinho',
+    checkoutBtn: 'Finalizar pedido',
+    contactTitle: 'FALE CONOSCO',
+    sendMessage: 'Enviar mensagem',
+    reviewsTitle: 'AVALIAÇÕES',
+    writeReview: 'Avaliar produto',
+  },
+};
